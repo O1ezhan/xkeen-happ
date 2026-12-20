@@ -123,6 +123,15 @@ fi
 pol=$("$OPT_DIR/bin/xkeen-rci-setup" status 2>/dev/null)
 if [ "$(printf '%s' "$pol" | jq -r '.xkeen_policy_exists' 2>/dev/null)" = "true" ]; then
     res ok "Политика XKeen" "$(printf '%s' "$pol" | jq -r '.policy_id')"
+    devices=$("$OPT_DIR/bin/xkeen-rci-setup" devices 2>/dev/null)
+    diff_count=$(printf '%s' "$devices" | jq -r '[.[] | select(.mismatch)] | length' 2>/dev/null)
+    defaults=$(printf '%s' "$devices" | jq -r '[.[] | select(.default_with_xkeen_home)] | length' 2>/dev/null)
+    if [ "${diff_count:-0}" -gt 0 ]; then
+        res warn "Устройства" "Устройств с расхождением политик — $diff_count. Проверьте вкладку «Устройства»"
+    fi
+    if [ "${defaults:-0}" -gt 0 ]; then
+        res info "Устройства" "Устройств с общей политикой по умолчанию — $defaults. Для VPN назначьте им XKeen явно"
+    fi
 else
     res info "Политика XKeen" "нет — XKeen проксирует все устройства"
 fi

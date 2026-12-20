@@ -327,20 +327,29 @@ list_devices() {
 
     printf '%s' "$hosts" | jq -c         --argjson conf "$conf" --arg xk "$xk" --arg dr "$dr" --arg seg "$seg" '
         def s: if type == "string" then . elif . == null then "" else tostring end;
-        ($conf | if type == "array" then . else [] end
-               | map(select(type == "object" and .mac != null) | {(.mac | s): .}) | add // {}) as $c
-        | [ .[]? | . as $h | ($c[($h.mac // "" | s)] // {}) as $cf
+        def policy:
+          if . == "" then "default" elif . == $xk then "vpn"
+          elif . == $dr then "direct" else "other" end;
+        ($conf | map(objects | select(.mac != null) | {(.mac | s | ascii_downcase): .}) | add // {}) as $c
+        | [ .[]? | . as $h | ($c[($h.mac | s | ascii_downcase)] // {}) as $cf
+           | ($cf.policy | s) as $configured
+           | ($h.policy | s) as $current
+           | (($h.active == true) or ($h.active == "true")) as $active
+           # Отсутствие policy в ARP не подтверждает маршрут. Пустая строка RCI означает default.
+           | (if $active and ($h.policy | type) == "string" then ($current | policy) else "unknown" end) as $effective
+           | (if $configured != "" then ($configured | policy)
+              elif $cf.conform == true then "segment" else "unset" end) as $assigned
            | {mac: ($h.mac // "" | s), ip: ($h.ip // "" | s),
-              active: (($h.active == true) or ($h.active == "true")),
+              active: $active,
               name: (((($h.name // "") | s) | split(" - ")[0] // "") as $n
                      | if $n != "" then $n
                        elif (($h.hostname // "") | s) != "" then (($h.hostname // "") | s)
                        else (($h.mac // "") | s) end),
-              mode: ((($cf.policy // "") | s) as $p
-                     | if $p == "" then (if $seg == $xk and $xk != "" then "vpn" else "direct" end)
-                       elif $p == $xk then "vpn" else "direct" end),
-              effective: ((($h.policy // "") | s) as $hp
-                     | if $hp == $xk and $xk != "" then "vpn" elif $hp == "" then "default" elif $hp == $dr then "direct" else "other" end)}]
+              assigned: $assigned, effective: $effective,
+              mismatch: ($effective != "unknown" and $configured != "" and $configured != $current),
+              default_with_xkeen_home: ($seg != "" and $seg == $xk and $effective == "default" and $assigned == "unset"),
+              mode: (if $effective == "vpn" or ($active == false and $assigned == "vpn")
+                     then "vpn" else "direct" end)}]
         | sort_by((if .active then 0 else 1 end), (.name | ascii_downcase))'
 }
 
@@ -352,14 +361,7 @@ set_device() {
         vpn)
             id=$(policy_by_desc "xkeen")
             [ -n "$id" ] || { log_err "Нет политики XKeen — запустите xkeen-rci-setup"; return 1; }
-            # Если домашняя сеть уже в политике XKeen — устройству достаточно «как сеть»
-            # (роутер и сам сворачивает одинаковую политику хоста в conform)
-            seg=$(running_config | sed -n 's/^[[:space:]]*policy \(Bridge0\|Home\) \([A-Za-z0-9]*\).*/\2/p' | head -n 1)
-            if [ "$seg" = "$id" ]; then
-                run_cmd "ip hotspot host $mac conform" ""
-            else
-                run_cmd "ip hotspot host $mac policy $id" ""
-            fi ;;
+            run_cmd "ip hotspot host $mac policy $id" "" ;;
         direct)
             id=$(ensure_direct_policy) || { log_err "Не удалось создать политику XKeen-Direct"; return 1; }
             run_cmd "ip hotspot host $mac policy $id" "" ;;
