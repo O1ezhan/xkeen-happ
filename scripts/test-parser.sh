@@ -123,6 +123,9 @@ run "Xray object" "$XRAY" '.servers[0] | [.name,.network,.security,.sni,.port]|j
 run "Xray array" " [$XRAY,$TROJAN]" '.servers | map(.name) | join(",")' 'Edge,t.example'
 run "Xray mux" "$XRAY" '.outbounds[0].mux.enabled' 'false'
 run "Xray + manual" "[$XRAY,$TROJAN]" '(.servers|map(.tag)) == (.outbounds|map(.tag)) and (.servers|map(.tag)==["proxy-1","proxy-2","proxy-3"])' true "$VLESS_REALITY"
+run "Xray IPv6" "$(printf '%s' "$TROJAN" | sed 's/t.example/2001:db8::1/')" '.servers[0].address' '2001:db8::1'
+run "Xray unsafe address" "$(printf '%s' "$TROJAN" | sed 's/t.example/bad@host/')" '.servers|length' 0
+run "Xray empty address" "$(printf '%s' "$TROJAN" | sed 's/t.example//')" '.servers|length' 0
 run "Xray invalid endpoint" '{"outbounds":[{"protocol":"vless","settings":{}},{"protocol":"dns"}]}' '.servers|length' 0
 
 echo

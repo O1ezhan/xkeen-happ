@@ -1112,7 +1112,10 @@ parse_subscription() {
         . as $o |
         (if .protocol == "vless" then .settings.vnext else .settings.servers end)
         | arrays | select(length == 1) | .[0] | objects |
-        select(.address | strings | test("^[a-zA-Z0-9_.:-]+$")) |
+        # Entware jq can be built without Oniguruma.
+        select(.address | strings | length > 0 and all(explode[];
+          (. >= 48 and . <= 58) or (. >= 65 and . <= 90) or
+          (. >= 97 and . <= 122) or . == 45 or . == 46 or . == 95)) |
         select(.port | numbers | . == floor and . > 0 and . <= 65535) |
         select((if $o.protocol == "vless" then .users[0].id else .password end)
                | strings | length > 0) |
