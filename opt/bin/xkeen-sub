@@ -1091,6 +1091,52 @@ ping_all_servers() {
         "$STATE_FILE" > "$STATE_FILE.tmp.$$" && mv "$STATE_FILE.tmp.$$" "$STATE_FILE"
 }
 
+# Xray exports contain complete client profiles. Keep router DNS, routing and listeners.
+parse_subscription() {
+    # A legacy list may start with a group heading in square brackets.
+    if ! printf '%s\n' "$1" | grep -Eq '^[[:space:]]*[{[]' ||
+       printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(vless|vmess|trojan|ss|hy2|hysteria2)://'; then
+        printf '%s\n%s\n' "$1" "$2" | parse_uris_to_json
+        return
+    fi
+
+    {
+        printf '%s\n' "$1"
+        printf '%s\n' "$2" | parse_uris_to_json
+    } | jq -es '
+      if length != 2 or (.[1].servers | type) != "array" then error("Invalid Xray subscription") else . end |
+      .[1] as $manual |
+      [.[0] | if type == "array" then .[] else . end | objects as $profile |
+        $profile.outbounds | arrays | .[] | objects |
+        select(.protocol == "vless" or .protocol == "trojan") |
+        . as $o |
+        (if .protocol == "vless" then .settings.vnext else .settings.servers end)
+        | arrays | select(length == 1) | .[0] | objects |
+        # Entware jq can be built without Oniguruma.
+        select(.address | strings | length > 0 and all(explode[];
+          (. >= 48 and . <= 58) or (. >= 65 and . <= 90) or
+          (. >= 97 and . <= 122) or . == 45 or . == 46 or . == 95)) |
+        select(.port | numbers | . == floor and . > 0 and . <= 65535) |
+        select((if $o.protocol == "vless" then .users[0].id else .password end)
+               | strings | length > 0) |
+        ($o.streamSettings // {}) as $st |
+        select($o.proxySettings == null and $st.sockopt.dialerProxy == null
+               and $st.tlsSettings.certificates == null) |
+        {outbound: ($o | {protocol,settings,streamSettings,mux} | with_entries(select(.value != null))),
+         server: {name: (($profile.remarks | strings | select(length > 0)) // .address),
+                  protocol: $o.protocol, address, port, network: ($st.network // "tcp"),
+                  security: ($st.security // "none"),
+                  sni: ($st.realitySettings.serverName // $st.tlsSettings.serverName // ""),
+                  ping_ms: null, alive: true}}
+      ] as $items |
+      {outbounds: (($items | map(.outbound)) + $manual.outbounds),
+       servers: (($items | map(.server)) + $manual.servers)} |
+      reduce range(0; .servers | length) as $i (.;
+        .servers[$i].tag = "proxy-\($i+1)" |
+        .outbounds[$i].tag = .servers[$i].tag)
+    '
+}
+
 update_subscription() {
     ensure_config
     sub_url=$(jq -r '.sub_url // ""' "$CONFIG_FILE")
@@ -1163,7 +1209,7 @@ update_subscription() {
                     fi
                 fi
 
-                if grep -Eq '^(vless|vmess|trojan|ss|hy2|hysteria2)://' "$body_tmp" 2>/dev/null; then
+                if grep -Eq '^[[:space:]]*([{[]|(vless|vmess|trojan|ss|hy2|hysteria2)://)' "$body_tmp" 2>/dev/null; then
                     decoded_body="$(cat "$body_tmp")"
                 else
                     decoded_body="$(decode_base64 < "$body_tmp")"
@@ -1186,11 +1232,7 @@ update_subscription() {
         esac
     fi
 
-    if [ -n "$manual_links" ]; then
-        combined_uris=$(printf '%s\n%s\n' "$combined_uris" "$manual_links")
-    fi
-
-    parsed=$(printf '%s\n' "$combined_uris" | parse_uris_to_json)
+    parsed=$(parse_subscription "$combined_uris" "$manual_links") || parsed=""
     srv_count=$(printf '%s' "$parsed" | jq '.servers | length' 2>/dev/null || echo 0)
 
     if [ "${srv_count:-0}" -eq 0 ]; then
@@ -1505,9 +1547,8 @@ case "${1:-status}" in
         ping_all_servers
         ;;
     parse)
-        # Тестовый вход: ссылки читаются из stdin, в stdout — разобранный JSON.
-        # Нужен для автотестов парсера (scripts/test-parser.sh) и отладки.
-        parse_uris_to_json
+        # Decoded subscription on stdin, optional manual URI list as second argument.
+        parse_subscription "$(cat)" "${2:-}"
         ;;
     cron)
         sync_cron

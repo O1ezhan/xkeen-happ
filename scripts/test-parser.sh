@@ -12,7 +12,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PARSE_CMD='sh "$ROOT/opt/bin/xkeen-sub" parse'
+SUB="$ROOT/opt/bin/xkeen-sub"
 
 FAIL=0
 TOTAL=0
@@ -21,7 +21,7 @@ TOTAL=0
 run() {
     desc="$1"; input="$2"; filter="$3"; expected="$4"
     TOTAL=$((TOTAL + 1))
-    got=$(printf '%s\n' "$input" | eval "$PARSE_CMD" | jq -r "$filter" 2>/dev/null)
+    got=$(printf '%s\n' "$input" | sh "$SUB" parse "${5:-}" | jq -r "$filter" 2>/dev/null)
     if [ "$got" = "$expected" ]; then
         printf '  ok   %s\n' "$desc"
     else
@@ -113,6 +113,20 @@ MULTI=$(printf '%s\n' \
 run "мульти: количество серверов" "$MULTI" '.servers | length' '3'
 run "мульти: теги по порядку"     "$MULTI" '.outbounds | map(.tag) | join(",")' 'proxy-1,proxy-2,proxy-3'
 run "мульти: протоколы"           "$MULTI" '.outbounds | map(.protocol) | join(",")' 'vless,vmess,shadowsocks'
+
+XRAY='{"remarks":"Edge","inbounds":[{}],"routing":{},"outbounds":[
+  {"protocol":"freedom"},
+  {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"11111111-1111-4111-8111-111111111111"}]}]},
+   "streamSettings":{"network":"grpc","security":"reality","realitySettings":{"serverName":"test.example"}},"mux":{"enabled":false}}]}'
+TROJAN='{"outbounds":[{"protocol":"trojan","tag":"proxy","settings":{"servers":[{"address":"t.example","port":8443,"password":"test"}]}}]}'
+run "Xray object" "$XRAY" '.servers[0] | [.name,.network,.security,.sni,.port]|join(",")' 'Edge,grpc,reality,test.example,443'
+run "Xray array" " [$XRAY,$TROJAN]" '.servers | map(.name) | join(",")' 'Edge,t.example'
+run "Xray mux" "$XRAY" '.outbounds[0].mux.enabled' 'false'
+run "Xray + manual" "[$XRAY,$TROJAN]" '(.servers|map(.tag)) == (.outbounds|map(.tag)) and (.servers|map(.tag)==["proxy-1","proxy-2","proxy-3"])' true "$VLESS_REALITY"
+run "Xray IPv6" "$(printf '%s' "$TROJAN" | sed 's/t.example/2001:db8::1/')" '.servers[0].address' '2001:db8::1'
+run "Xray unsafe address" "$(printf '%s' "$TROJAN" | sed 's/t.example/bad@host/')" '.servers|length' 0
+run "Xray empty address" "$(printf '%s' "$TROJAN" | sed 's/t.example//')" '.servers|length' 0
+run "Xray invalid endpoint" '{"outbounds":[{"protocol":"vless","settings":{}},{"protocol":"dns"}]}' '.servers|length' 0
 
 echo
 echo "Итог: $((TOTAL - FAIL))/$TOTAL тестов пройдено."
