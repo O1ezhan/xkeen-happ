@@ -232,6 +232,7 @@ textarea.input { min-height: 96px; resize: vertical; font-size: 13.5px; line-hei
 
 /* Серверы и устройства */
 .list-row { display: flex; align-items: center; gap: 12px; padding: 12px 18px; min-height: 58px; }
+#deviceList select { max-width: 48%; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
 .list-row.pick { cursor: pointer; }
 .list-row.pick:hover { background: var(--sunken); }
 .list-row[aria-checked="true"] { background: var(--cable-soft); }
@@ -653,7 +654,7 @@ html.neyro .seg button[aria-pressed="true"] { background: rgba(212, 162, 78, .22
     <!-- ============ Устройства ============ -->
     <section data-page="devices" hidden>
       <div class="page-head">
-        <div><h1>Устройства</h1><p>Включите VPN тем, кому он нужен. Остальные ходят в интернет напрямую.</p></div>
+        <div><h1>Устройства</h1><p>Выберите политику устройства. «Как у сегмента» включает наследование. Текущую политику сообщает Keenetic.</p></div>
         <button class="btn" onclick="loadDevices()">Обновить список</button>
       </div>
       <div class="panel rows" id="deviceList"><div class="row"><span class="hint">Загрузка…</span></div></div>
@@ -1081,17 +1082,27 @@ async function loadDevices() {
   try {
     const d = await api('devices', {});
     if (!d.ok) { box.innerHTML = `<div class="row"><span class="hint">${esc(d.message || 'Роутер не ответил')}</span></div>`; return; }
-    const row = x => `<div class="list-row ${x.active ? '' : 'muted-row'}">
+    const labels = {vpn: 'VPN', direct: 'Напрямую', segment: 'Как у сегмента',
+      default: 'По умолчанию', other: 'Другая политика', unknown: 'Нет данных', unset: 'Нет назначения'};
+    const row = x => {
+      const assigned = ['vpn','direct','segment','other'].includes(x.assigned) ? x.assigned : 'unset';
+      const choices = ['vpn', 'direct', 'segment'];
+      if (!choices.includes(assigned)) choices.unshift(assigned);
+      return `<div class="list-row ${x.active ? '' : 'muted-row'}">
         <div class="row-main"><div class="row-title">${esc(x.name)}</div>
-        <div class="row-sub">${x.active ? esc(x.ip) : 'не в сети'}</div></div>
-        <span class="tag">${x.mode === 'vpn' ? 'через VPN' : 'напрямую'}</span>
-        <label class="switch"><input type="checkbox" ${x.mode === 'vpn' ? 'checked' : ''} data-mac="${esc(x.mac)}" aria-label="VPN для ${esc(x.name)}" /><span></span></label>
+        <div class="row-sub">${x.active ? esc(x.ip) + ' · Сейчас — ' + esc(labels[x.effective] || labels.unknown) : 'не в сети'}
+          ${x.mismatch ? ' · Политики различаются' : ''}</div></div>
+        <select data-mac="${esc(x.mac)}" aria-label="Политика для ${esc(x.name)}">
+          ${x.mismatch ? `<option selected disabled>Задано — ${esc(labels[assigned])}</option>` : ''}
+          ${choices.map(v => `<option value="${esc(v)}" ${!x.mismatch && v === assigned ? 'selected' : ''} ${['unset','other'].includes(v) ? 'disabled' : ''}>${esc(labels[v])}</option>`).join('')}
+        </select>
       </div>`;
+    };
     const on = d.devices.filter(x => x.active), off = d.devices.filter(x => !x.active);
     box.innerHTML = (on.map(row).join('') || deviceEmptyHint(d)) +
       (off.length ? `<details class="more"><summary>Не в сети: ${off.length}</summary><div class="rows">${off.map(row).join('')}</div></details>` : '');
-    const vpnN = on.filter(x => x.mode === 'vpn').length;
-    $('ovDevices').textContent = on.length ? `${vpnN} из ${on.length} в сети используют VPN` : 'Нет устройств в сети';
+    const vpnN = on.filter(x => x.effective === 'vpn').length;
+    $('ovDevices').textContent = on.length ? `${vpnN} из ${on.length} в сети с политикой XKeen` : 'Нет устройств в сети';
     $('hopHome').textContent = on.length ? `${on.length} ${plural(on.length, 'устройство', 'устройства', 'устройств')}` : 'устройства';
   } catch (e) { if (e.message !== 'auth') box.innerHTML = '<div class="row"><span class="hint">Нет связи с роутером</span></div>'; }
 }
@@ -1110,11 +1121,11 @@ function deviceEmptyHint(d) {
   return html;
 }
 $('deviceList').addEventListener('change', async e => {
-  const i = e.target.closest('input[data-mac]'); if (!i) return;
+  const i = e.target.closest('select[data-mac]'); if (!i) return;
   i.disabled = true;
   try {
-    const d = await api('device-set', { mac: i.dataset.mac, mode: i.checked ? 'vpn' : 'direct' });
-    toast(d.ok ? (i.checked ? 'Устройство работает через VPN' : 'Устройство ходит напрямую') : (d.message || 'Ошибка'));
+    const d = await api('device-set', { mac: i.dataset.mac, mode: i.value });
+    toast(d.ok ? 'Настройка сохранена' : (d.message || 'Ошибка'));
   } catch (err) { quiet(err); }
   loadDevices();
 });

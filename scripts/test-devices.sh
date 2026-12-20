@@ -26,7 +26,7 @@ out=$(XKEEN_TEST_HS="$HS" XKEEN_TEST_CONF="$CONF" XKEEN_TEST_ARP="$ARP" \
 [ "$(printf '%s' "$out" | jq 'length' 2>/dev/null)" = "2" ] && ok "обёртка host: 2 устройства" || bad "обёртка host: 2 устройства" "got: $out"
 [ "$(printf '%s' "$out" | jq -r '.[0].name' 2>/dev/null)" = "7a:ca:d6:81:a4:b1" ] && ok "пустое имя заменяется MAC" || bad "пустое имя заменяется MAC" "got: $out"
 [ "$(printf '%s' "$out" | jq -r '.[] | select(.name=="tuya") | .ip' 2>/dev/null)" = "192.168.1.141" ] && ok "hostname используется как имя" || bad "hostname используется как имя" "got: $out"
-[ "$(printf '%s' "$out" | jq -r '.[0].mode' 2>/dev/null)" = "vpn" ] && ok "политика сегмента → vpn" || bad "политика сегмента → vpn" "got: $out"
+[ "$(printf '%s' "$out" | jq -r '.[0].mode' 2>/dev/null)" = "vpn" ] && ok "RCI Policy0 → vpn" || bad "RCI Policy0 → vpn" "got: $out"
 
 # 2) конфиг ip/hotspot/host объектом (по MAC) — нормализуется, имя берётся из name
 HS2='[{"mac":"aa:bb:cc:dd:ee:ff","ip":"192.168.1.7","name":"Телефон - Home network - 2026","active":true}]'
@@ -40,6 +40,40 @@ out2=$(XKEEN_TEST_HS="$HS2" XKEEN_TEST_CONF="$CONF2" XKEEN_TEST_ARP='[]' \
 out3=$(XKEEN_TEST_HS='{}' XKEEN_TEST_CONF='[]' XKEEN_TEST_ARP='[]' \
        XKEEN_TEST_XK=Policy0 XKEEN_TEST_DR=Policy1 XKEEN_TEST_SEG=Policy0 run_devices)
 [ "$(printf '%s' "$out3" | jq 'length' 2>/dev/null)" = "0" ] && ok "пустые данные → []" || bad "пустые данные → []" "got: $out3"
+
+# Общая политика зарегистрированного ПК не совпадает с политикой домашней сети.
+check_policy() {
+    result=$(XKEEN_TEST_HS='[{"mac":"aa:bb:cc:dd:ee:ff","active":true,"policy":"'"$2"'"}]' \
+        XKEEN_TEST_CONF='{"AA:BB:CC:DD:EE:FF":'"$3"'}' XKEEN_TEST_ARP='[]' \
+        XKEEN_TEST_XK=Policy0 XKEEN_TEST_DR=Policy1 XKEEN_TEST_SEG=Policy0 run_devices)
+    got=$(printf '%s' "$result" | jq -r '.[0] | [.assigned,.effective,.mode,.mismatch,.default_with_xkeen_home] | join(",")')
+    [ "$got" = "$4" ] && ok "$1" || bad "$1" "got: $got"
+}
+check_policy "Общая политика" "" '{}' 'unset,default,direct,false,true'
+check_policy "Явный VPN" Policy0 '{"policy":"Policy0"}' 'vpn,vpn,vpn,false,false'
+check_policy "Явный direct" Policy1 '{"policy":"Policy1"}' 'direct,direct,direct,false,false'
+check_policy "Наследование" Policy0 '{"conform":true}' 'segment,vpn,vpn,false,false'
+check_policy "Расхождение" "" '{"policy":"Policy0"}' 'vpn,default,direct,true,false'
+check_policy "Чужая политика" Policy2 '{"policy":"Policy2"}' 'other,other,direct,false,false'
+
+# Проверяем реальные ветки set_device без ndmc и записи конфигурации.
+check_command() {
+    commands=$({
+        sed -n '/^set_device() {$/,/^}$/p' "$RCI"
+        cat <<'MOCK'
+NDMC=mock
+policy_by_desc() { echo Policy0; }
+ensure_direct_policy() { echo Policy1; }
+running_config() { echo 'policy Bridge0 Policy0'; }
+run_cmd() { echo "$1"; }
+set_device aa:bb:cc:dd:ee:ff "$1"
+MOCK
+    } | sh -s -- "$1")
+    [ "$commands" = "ip hotspot host aa:bb:cc:dd:ee:ff $2" ] && ok "device-set $1" || bad "device-set $1" "$commands"
+}
+check_command vpn 'policy Policy0'
+check_command direct 'policy Policy1'
+check_command segment conform
 
 echo
 echo "Итог: $((TOTAL - FAIL))/$TOTAL тестов пройдено."
